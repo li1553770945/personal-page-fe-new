@@ -1,11 +1,13 @@
 "use client"
 
 import Link from "next/link"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ArrowLeft, Check, Loader2, MessageSquare, RefreshCw, ShieldAlert, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
 import { adminBlogCommentsAPI, reviewBlogCommentAPI } from "@/api"
+import { BlogPagination } from "@/components/blog/blog-pagination"
+import { pageCount } from "@/components/blog/paging"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -23,35 +25,51 @@ export default function BlogCommentModerationPage() {
   const [ready, setReady] = useState(false)
   const [filter, setFilter] = useState<CommentFilter>("pending")
   const [comments, setComments] = useState<BlogCommentData[]>([])
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
+  const requestId = useRef(0)
   const [loading, setLoading] = useState(false)
   const [reviewingId, setReviewingId] = useState<number | null>(null)
 
-  const load = async (nextFilter = filter) => {
+  const load = async (nextFilter = filter, nextPage = page) => {
+    const request = ++requestId.current
     setLoading(true)
     try {
-      const response = await adminBlogCommentsAPI(nextFilter)
+      const response = await adminBlogCommentsAPI(nextFilter, nextPage)
+      if (request !== requestId.current) return
       if (response.code !== 0 || !response.data) throw new Error(response.message)
+      const last = pageCount(response.data.total, response.data.pageSize)
+      if (nextPage > last) {
+        await load(nextFilter, last)
+        return
+      }
+      setFilter(nextFilter)
+      setPage(nextPage)
+      setTotal(response.data.total)
       setComments(response.data.items ?? [])
     } catch (error) {
+      if (request !== requestId.current) return
       notificationError(t("blogModeration.loadFailed"), error instanceof Error ? error.message : String(error))
     } finally {
-      setLoading(false)
+      if (request === requestId.current) setLoading(false)
     }
   }
 
   useEffect(() => {
+    const invalidate = () => ++requestId.current
+    let active = true
     refresh().then((result) => {
+      if (!active) return
       setReady(true)
       if (result.data?.role === "super_admin") void load("pending")
     })
+    return () => {
+      active = false
+      invalidate()
+    }
     // Authorization is checked once when the page opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
-  const changeFilter = (nextFilter: CommentFilter) => {
-    setFilter(nextFilter)
-    void load(nextFilter)
-  }
 
   const review = async (comment: BlogCommentData, status: "approved" | "rejected") => {
     setReviewingId(comment.id)
@@ -91,12 +109,13 @@ export default function BlogCommentModerationPage() {
           <h1 className="flex items-center gap-2 text-2xl font-bold"><MessageSquare className="size-6 text-primary" />{t("blogModeration.title")}</h1>
           <p className="mt-1 text-sm text-muted-foreground">{t("blogModeration.description")}</p>
         </div>
-        <Button variant="outline" onClick={() => void load()} disabled={loading}><RefreshCw className={cn("size-4", loading && "animate-spin")} />{t("blogAdmin.refresh")}</Button>
+        <Button variant="outline" onClick={() => void load()} disabled={loading || reviewingId !== null}><RefreshCw className={cn("size-4", loading && "animate-spin")} />{t("blogAdmin.refresh")}</Button>
       </div>
 
       <div className="mb-6 flex flex-wrap gap-2" role="group" aria-label={t("blogModeration.filterLabel")}>
         {filters.map((item) => (
-          <Button key={item} type="button" size="sm" variant={filter === item ? "default" : "outline"} onClick={() => changeFilter(item)}>
+          <Button key={item} type="button" size="sm" variant={filter === item ? "default" : "outline"}
+            aria-pressed={filter === item} disabled={reviewingId !== null} onClick={() => void load(item, 1)}>
             {t(`blogModeration.filter.${item}`)}
           </Button>
         ))}
@@ -132,8 +151,8 @@ export default function BlogCommentModerationPage() {
                     <p className="mt-3 text-xs text-muted-foreground">{formatTime(comment.createdAt)}{comment.reviewerUsername ? ` · ${t("blogModeration.reviewedBy", { name: comment.reviewerUsername })}` : ""}</p>
                   </div>
                   <div className="flex shrink-0 gap-2 sm:flex-col">
-                    <Button size="sm" disabled={reviewingId === comment.id || comment.status === "approved"} onClick={() => void review(comment, "approved")}><Check className="size-4" />{t("blogModeration.approve")}</Button>
-                    <Button size="sm" variant="outline" disabled={reviewingId === comment.id || comment.status === "rejected"} onClick={() => void review(comment, "rejected")}><X className="size-4" />{t("blogModeration.reject")}</Button>
+                    <Button size="sm" disabled={reviewingId !== null || comment.status === "approved"} onClick={() => void review(comment, "approved")}><Check className="size-4" />{t("blogModeration.approve")}</Button>
+                    <Button size="sm" variant="outline" disabled={reviewingId !== null || comment.status === "rejected"} onClick={() => void review(comment, "rejected")}><X className="size-4" />{t("blogModeration.reject")}</Button>
                   </div>
                 </div>
               </CardContent>
@@ -141,6 +160,10 @@ export default function BlogCommentModerationPage() {
           ))}
         </div>
       )}
+      <BlogPagination page={page} total={total} disabled={loading || reviewingId !== null} onChange={(next) => {
+        window.scrollTo({ top: 0 })
+        void load(filter, next)
+      }} />
     </div>
   )
 }

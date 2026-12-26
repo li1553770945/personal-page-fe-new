@@ -1,14 +1,14 @@
 "use client"
 
-import { Suspense, useEffect, useRef, useState } from "react"
-import axios from "axios"
+import { Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { AnimatePresence, motion } from "motion/react"
 import { AlertCircle, Check, Copy, Download, File as FileIcon, Link as LinkIcon, Loader2, Trash2, Upload } from "lucide-react"
 import { useSearchParams } from "next/navigation"
 import { useTranslation } from "react-i18next"
 
-import { deleteFileAPI, deleteFileByIdAPI, downloadFileAPI, fileInfoAPI, myFilesAPI, uploadFileAPI } from "@/api"
+import { deleteFileAPI, deleteFileByIdAPI, downloadFileAPI, fileInfoAPI, myFilesAPI } from "@/api"
 import { FileListTable } from "@/components/files/file-list-table"
+import { uploadSharedFile } from "@/components/files/upload-shared-file"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -20,6 +20,9 @@ import { cn } from "@/lib/utils"
 import { useNotification } from "@/store/notification"
 import { useUser } from "@/store/user"
 import type { ManagedFileData } from "@/types/api"
+
+const errorMessage = (err: unknown, fallback: string) =>
+  err instanceof Error && err.message ? err.message : fallback
 
 function FileManagementContent() {
   const shouldReduceMotion = usePrefersReducedMotion()
@@ -39,6 +42,7 @@ function FileManagementContent() {
   const [downloadKey, setDownloadKey] = useState("")
   const [isFromShare, setIsFromShare] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [lastClaim, setLastClaim] = useState<{ key: string; signedUrl: string } | null>(null)
 
   const [deleteKey, setDeleteKey] = useState("")
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
@@ -49,8 +53,9 @@ function FileManagementContent() {
   const [listLoading, setListLoading] = useState(false)
   const [deletingFileId, setDeletingFileId] = useState<number | null>(null)
 
-  const loadMyFiles = async () => {
-    if (!user) {
+  const userId = user?.id
+  const loadMyFiles = useCallback(async () => {
+    if (!userId) {
       setMyFiles([])
       return
     }
@@ -61,12 +66,12 @@ function FileManagementContent() {
         throw new Error(res.message)
       }
       setMyFiles(res.data ?? [])
-    } catch (err: any) {
-      notificationError("加载文件失败", err?.message ?? String(err))
+    } catch (err) {
+      notificationError(t("files.notifications.loadFailed"), errorMessage(err, String(err)))
     } finally {
       setListLoading(false)
     }
-  }
+  }, [notificationError, t, userId])
 
   useEffect(() => {
     const key = searchParams.get("downloadKey")
@@ -89,7 +94,13 @@ function FileManagementContent() {
 
   useEffect(() => {
     void loadMyFiles()
-  }, [user?.id])
+  }, [loadMyFiles])
+
+  useEffect(() => {
+    if (!lastClaim) return
+    const expiry = window.setTimeout(() => setLastClaim(null), 60 * 60 * 1000)
+    return () => window.clearTimeout(expiry)
+  }, [lastClaim])
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -106,23 +117,7 @@ function FileManagementContent() {
 
     setUploading(true)
     try {
-      const res: any = await uploadFileAPI({
-        name: uploadFile.name,
-        key: uploadKey || undefined,
-        maxDownload,
-      })
-
-      if (res.code !== 0) {
-        throw new Error(res.message)
-      }
-
-      const { signedUrl, key } = res.data
-
-      await axios.put(signedUrl, uploadFile, {
-        headers: {
-          "Content-Type": "application/octet-stream",
-        },
-      })
+      const key = await uploadSharedFile(uploadFile, maxDownload, uploadKey.trim())
 
       notificationSuccess(t("files.notifications.uploadSuccess"), t("files.notifications.uploadSuccessDesc", { key }))
       setShareLink(`${window.location.origin}/files?downloadKey=${key}`)
@@ -131,8 +126,8 @@ function FileManagementContent() {
       setMaxDownload(0)
       if (fileInputRef.current) fileInputRef.current.value = ""
       await loadMyFiles()
-    } catch (err: any) {
-      notificationError(t("files.notifications.uploadFailed"), err.message || t("files.notifications.uploadFailedDesc"))
+    } catch (err) {
+      notificationError(t("files.notifications.uploadFailed"), errorMessage(err, t("files.notifications.uploadFailedDesc")))
     } finally {
       setUploading(false)
     }
@@ -144,29 +139,32 @@ function FileManagementContent() {
       setCopied(true)
       notificationSuccess(t("files.notifications.copySuccess"), t("files.notifications.copySuccessDesc"))
       setTimeout(() => setCopied(false), 2000)
-    } catch (err) {
+    } catch {
       notificationError(t("files.notifications.copyFailed"), t("files.notifications.copyFailedDesc"))
     }
   }
 
   const handleDownload = async () => {
-    if (!downloadKey) {
+    const key = downloadKey.trim()
+    if (!key) {
       notificationError(t("files.notifications.missingKey"), t("files.notifications.missingKeyDesc"))
       return
     }
 
     setDownloading(true)
     try {
-      const res: any = await downloadFileAPI(downloadKey)
+      const res = await downloadFileAPI(key)
       if (res.code !== 0) {
         throw new Error(res.message)
       }
 
       const { signedUrl } = res.data
+      setLastClaim({ key, signedUrl })
       const link = document.createElement("a")
       link.href = signedUrl
       link.download = ""
       link.target = "_blank"
+      link.rel = "noopener noreferrer"
       document.body.appendChild(link)
       link.click()
       document.body.removeChild(link)
@@ -175,8 +173,9 @@ function FileManagementContent() {
         setIsFromShare(false)
       }
       notificationSuccess(t("files.notifications.downloadStarted"), t("files.notifications.downloadStartedDesc"))
-    } catch (err: any) {
-      notificationError(t("files.notifications.downloadFailed"), err.message || t("files.notifications.downloadFailedDesc"))
+      if (userId) void loadMyFiles()
+    } catch (err) {
+      notificationError(t("files.notifications.downloadFailed"), errorMessage(err, t("files.notifications.downloadFailedDesc")))
     } finally {
       setDownloading(false)
     }
@@ -189,15 +188,15 @@ function FileManagementContent() {
     }
 
     try {
-      const res: any = await fileInfoAPI(deleteKey)
+      const res = await fileInfoAPI(deleteKey)
       if (res.code !== 0) {
         throw new Error(res.message)
       }
 
       setFileToDelete({ name: res.data.name, key: deleteKey })
       setDeleteDialogOpen(true)
-    } catch (err: any) {
-      notificationError(t("files.notifications.infoError"), err.message || t("files.notifications.infoErrorDesc"))
+    } catch (err) {
+      notificationError(t("files.notifications.infoError"), errorMessage(err, t("files.notifications.infoErrorDesc")))
     }
   }
 
@@ -206,7 +205,7 @@ function FileManagementContent() {
 
     setDeleting(true)
     try {
-      const res: any = await deleteFileAPI(fileToDelete.key)
+      const res = await deleteFileAPI(fileToDelete.key)
       if (res.code !== 0) {
         throw new Error(res.message)
       }
@@ -216,8 +215,8 @@ function FileManagementContent() {
       setFileToDelete(null)
       setDeleteKey("")
       await loadMyFiles()
-    } catch (err: any) {
-      notificationError(t("files.notifications.deleteFailed"), err.message || t("files.notifications.deleteFailedDesc"))
+    } catch (err) {
+      notificationError(t("files.notifications.deleteFailed"), errorMessage(err, t("files.notifications.deleteFailedDesc")))
     } finally {
       setDeleting(false)
     }
@@ -226,14 +225,14 @@ function FileManagementContent() {
   const handleDeleteListedFile = async (file: ManagedFileData) => {
     setDeletingFileId(file.id)
     try {
-      const res: any = await deleteFileByIdAPI(file.id)
+      const res = await deleteFileByIdAPI(file.id)
       if (res.code !== 0) {
         throw new Error(res.message)
       }
       notificationSuccess(t("files.notifications.deleteSuccess"), t("files.notifications.deleteSuccessDesc", { name: file.name }))
       await loadMyFiles()
-    } catch (err: any) {
-      notificationError(t("files.notifications.deleteFailed"), err.message || t("files.notifications.deleteFailedDesc"))
+    } catch (err) {
+      notificationError(t("files.notifications.deleteFailed"), errorMessage(err, t("files.notifications.deleteFailedDesc")))
     } finally {
       setDeletingFileId(null)
     }
@@ -320,7 +319,7 @@ function FileManagementContent() {
                       min={0}
                       max={100}
                       value={maxDownload}
-                      onChange={(e) => setMaxDownload(parseInt(e.target.value) || 0)}
+                      onChange={(e) => setMaxDownload(Math.max(0, Math.min(100, parseInt(e.target.value, 10) || 0)))}
                     />
                     <p className="text-right text-xs text-muted-foreground">{t("files.upload.unlimited")}</p>
                   </div>
@@ -397,6 +396,17 @@ function FileManagementContent() {
                     onChange={(e) => setDownloadKey(e.target.value)}
                     className={cn(isFromShare && "border-primary bg-primary/5")}
                   />
+                  {lastClaim && lastClaim.key === downloadKey.trim() && (
+                    <a
+                      className="block text-sm text-primary underline underline-offset-4"
+                      href={lastClaim.signedUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      download
+                    >
+                      {t("files.download.retry")}
+                    </a>
+                  )}
                 </div>
               </div>
             </CardContent>

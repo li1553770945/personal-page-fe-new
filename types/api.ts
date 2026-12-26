@@ -1,5 +1,5 @@
 // API Response Types
-export interface ApiResponse<T = any> {
+export interface ApiResponse<T = unknown> {
   code: number;
   data: T;
   message: string;
@@ -32,6 +32,7 @@ export interface FileUploadData {
 }
 
 export interface UploadUrlResponse {
+  uploadId?: number;
   key: string;
   signedUrl: string;
 }
@@ -197,6 +198,7 @@ export type BlogPostStatus = "draft" | "published" | "archived";
 export interface BlogPostData {
   databaseId: number;
   slug: string;
+  publishedSlug?: string;
   legacyPermalink?: string;
   status: BlogPostStatus;
   title: string;
@@ -221,15 +223,25 @@ export interface BlogPostData {
   viewCount?: number;
 }
 
+export interface BlogFacet {
+  label: string;
+  count: number;
+}
+
 export interface BlogPostListData {
   items: BlogPostData[];
   total: number;
+  totalAll: number;
+  categories: BlogFacet[];
+  tags: BlogFacet[];
   page: number;
   pageSize: number;
 }
 
 export interface BlogRevisionData {
   revisionId: number;
+  slug?: string;
+  legacyPermalink?: string;
   postId: number;
   version: number;
   title: string;

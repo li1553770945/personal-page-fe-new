@@ -35,7 +35,9 @@ import {
   signBlogAssetAPI,
   unpublishBlogPostAPI,
 } from "@/api"
+import { BlogPagination } from "@/components/blog/blog-pagination"
 import { MarkdownContent } from "@/components/blog/markdown-content"
+import { BLOG_PAGE_SIZE, pageCount } from "@/components/blog/paging"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -81,12 +83,12 @@ const splitList = (value: string) => value
   .map((item) => item.trim())
   .filter(Boolean)
 
-const formFromRevision = (post: BlogPostData, revision: BlogRevisionData): EditorForm => ({
+const formFromRevision = (post: BlogPostData, revision: BlogRevisionData | BlogPostData = post): EditorForm => ({
   slug: post.slug,
   legacyPermalink: post.legacyPermalink ?? "",
   title: revision.title,
   description: revision.description,
-  contentMarkdown: revision.contentMarkdown,
+  contentMarkdown: revision.contentMarkdown ?? "",
   cover: revision.cover ?? "",
   coverObjectPath: revision.coverObjectPath ?? "",
   categories: revision.categories.join(", "),
@@ -94,6 +96,31 @@ const formFromRevision = (post: BlogPostData, revision: BlogRevisionData): Edito
   changeSummary: "",
   aiInstruction: "",
 })
+
+const editorFields = Object.keys(emptyForm) as (keyof EditorForm)[]
+
+// Keep recovery copies scoped to this tab, account, article and server revision.
+const recoveryKey = (userId: number, post: BlogPostData | null) =>
+  `blog-editor:${userId}:${post?.databaseId ?? "new"}:${post?.draftRevisionId ?? 0}`
+
+function storeCopy(key: string, form: EditorForm | null) {
+  try {
+    if (form) sessionStorage.setItem(key, JSON.stringify(form))
+    else sessionStorage.removeItem(key)
+  } catch {
+    // Browsers can disable storage or reject a large draft. Keep the unload warning.
+  }
+}
+
+function readCopy(key: string): EditorForm | null {
+  try {
+    const copy = JSON.parse(sessionStorage.getItem(key) || "null")
+    if (copy && editorFields.every((field) => typeof copy[field] === "string")) return copy
+  } catch {
+    // An inaccessible or invalid local copy must not prevent editing.
+  }
+  return null
+}
 
 const imageDimensions = async (file: File) => {
   if ("createImageBitmap" in window) {
@@ -116,78 +143,179 @@ const imageDimensions = async (file: File) => {
 }
 
 export default function AdminBlogPage() {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const { user, refresh } = useUser()
-  const { notificationError, notificationSuccess, notificationInfo } = useNotification()
   const [ready, setReady] = useState(false)
+  useEffect(() => {
+    void refresh().then(() => setReady(true))
+  }, [refresh])
+
+  if (!ready) return <div className="flex min-h-[50vh] items-center justify-center"><Loader2 className="size-8 animate-spin text-primary" /></div>
+  if (user?.role !== "super_admin") {
+    return (
+      <div className="mx-auto flex min-h-[50vh] max-w-xl items-center justify-center">
+        <Card><CardHeader><CardTitle className="flex items-center gap-2"><ShieldAlert className="size-5 text-destructive" />{t("blogAdmin.forbidden")}</CardTitle><CardDescription>{t("blogAdmin.forbiddenDescription")}</CardDescription></CardHeader></Card>
+      </div>
+    )
+  }
+  return <BlogEditor key={user.id} userId={user.id} />
+}
+
+function BlogEditor({ userId }: { userId: number }) {
+  const { t, i18n } = useTranslation()
+  const { notificationError, notificationSuccess, notificationInfo } = useNotification()
   const [posts, setPosts] = useState<BlogPostData[]>([])
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
   const [selected, setSelected] = useState<BlogPostData | null>(null)
   const [revisions, setRevisions] = useState<BlogRevisionData[]>([])
   const [form, setForm] = useState<EditorForm>(emptyForm)
+  const [savedForm, setSavedForm] = useState<EditorForm>(emptyForm)
+  const dirty = editorFields.some((field) => form[field] !== savedForm[field])
+  const draftKey = recoveryKey(userId, selected)
+  const writtenKey = useRef<string | null>(null)
+  const requestId = useRef(0)
+  const listRef = useRef<HTMLDivElement>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [generating, setGenerating] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const busy = loading || saving || uploading || generating
+
+  useEffect(() => {
+    if (!dirty) {
+      if (writtenKey.current === draftKey) storeCopy(draftKey, null)
+      writtenKey.current = null
+      return
+    }
+    storeCopy(draftKey, form)
+    writtenKey.current = draftKey
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener("beforeunload", warn)
+    return () => window.removeEventListener("beforeunload", warn)
+  }, [dirty, draftKey, form])
 
   const notifyFailure = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error)
     notificationError(t("blogAdmin.operationFailed"), message)
   }
 
-  const openPost = async (post: BlogPostData) => {
+  const canDiscard = () => !dirty || window.confirm(t("blogAdmin.unsavedConfirm"))
+
+  const showEditor = (post: BlogPostData | null, baseline: EditorForm, history: BlogRevisionData[], recover = true) => {
+    if (dirty) storeCopy(draftKey, null)
+    const key = recoveryKey(userId, post)
+    const copy = recover ? readCopy(key) : null
+    const restoreCopy = copy && window.confirm(t("blogAdmin.restoreLocal"))
+    if (copy && !restoreCopy) storeCopy(key, null)
     setSelected(post)
+    setRevisions(history)
+    setSavedForm(baseline)
+    setForm(restoreCopy ? copy : baseline)
+    const url = new URL(window.location.href)
+    if (post) url.searchParams.set("post", String(post.databaseId))
+    else url.searchParams.delete("post")
+    window.history.replaceState(null, "", url)
+  }
+
+  const openPost = async (post: BlogPostData) => {
+    if (!canDiscard()) return
+    const request = ++requestId.current
     setLoading(true)
     try {
       const response = await adminBlogRevisionsAPI(post.databaseId)
+      if (request !== requestId.current) return
       if (response.code !== 0) throw new Error(response.message)
       const history = response.data ?? []
-      setRevisions(history)
-      const current = history.find((item) => item.revisionId === post.draftRevisionId) ?? history[0]
-      if (current) setForm(formFromRevision(post, current))
+      const current = post.draftRevisionId
+        ? history.find((item) => item.revisionId === post.draftRevisionId)
+        : history[0]
+      if (!current) throw new Error(t("blog.notFound"))
+      showEditor(post, formFromRevision(post, current), history)
     } catch (error) {
-      notifyFailure(error)
+      if (request === requestId.current) notifyFailure(error)
     } finally {
-      setLoading(false)
+      if (request === requestId.current) setLoading(false)
     }
   }
 
-  const loadPosts = async (selectedId?: number) => {
+  const loadPosts = async (nextPage = page, openId?: number) => {
+    const request = ++requestId.current
     setLoading(true)
     try {
-      const response = await adminBlogPostsAPI()
-      if (response.code !== 0) throw new Error(response.message)
-      const nextPosts = response.data?.items ?? []
+      const response = await adminBlogPostsAPI(`page=${nextPage}&pageSize=${BLOG_PAGE_SIZE}`)
+      if (request !== requestId.current) return
+      if (response.code !== 0 || !response.data) throw new Error(response.message)
+      const last = pageCount(response.data.total, response.data.pageSize)
+      if (nextPage > last) {
+        await loadPosts(last, openId)
+        return
+      }
+      const nextPosts = response.data.items ?? []
       setPosts(nextPosts)
-      const id = selectedId ?? selected?.databaseId
-      if (id) {
-        const current = nextPosts.find((post) => post.databaseId === id)
-        if (current) await openPost(current)
+      setPage(nextPage)
+      setTotal(response.data.total)
+      if (nextPage !== page) listRef.current?.scrollTo({ top: 0 })
+      if (openId) {
+        let current = nextPosts.find((post) => post.databaseId === openId)
+        // Older servers ignore postId. Scan their remaining pages only on a deep link.
+        const supportsLookup = response.data.totalAll !== undefined
+        const lastLookup = supportsLookup ? 1 : last
+        for (let index = 1; !current && index <= lastLookup; index++) {
+          if (!supportsLookup && index === nextPage) continue
+          const lookup = await adminBlogPostsAPI(`postId=${openId}&page=${index}&pageSize=${BLOG_PAGE_SIZE}`)
+          if (request !== requestId.current) return
+          if (lookup.code !== 0) throw new Error(lookup.message)
+          current = lookup.data?.items?.find((post) => post.databaseId === openId)
+        }
+        if (!current) throw new Error(t("blog.notFound"))
+        await openPost(current)
       }
     } catch (error) {
-      notifyFailure(error)
+      if (request === requestId.current) notifyFailure(error)
     } finally {
-      setLoading(false)
+      if (request === requestId.current) setLoading(false)
     }
   }
 
   useEffect(() => {
-    refresh().then((result) => {
-      setReady(true)
-      if (result.data?.role === "super_admin") {
-        const requestedPost = Number(new URLSearchParams(window.location.search).get("post") || 0)
-        void loadPosts(requestedPost || undefined)
-      }
+    const invalidate = () => ++requestId.current
+    const requested = Number(new URLSearchParams(window.location.search).get("post"))
+    const openId = Number.isSafeInteger(requested) && requested > 0 ? requested : undefined
+    let active = true
+    void loadPosts(1, openId).then(() => {
+      if (active && !openId) showEditor(null, emptyForm, [])
     })
-    // The initial authorization check intentionally runs once.
+    return () => {
+      active = false
+      invalidate()
+    }
+    // The initial URL is consumed once per editor session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const newPost = () => {
-    setSelected(null)
-    setRevisions([])
-    setForm(emptyForm)
+    if (canDiscard()) showEditor(null, emptyForm, [])
+  }
+
+  const showSaved = async (post: BlogPostData, nextPage: number) => {
+    // Commit the returned ID and base revision before reloading the sidebar.
+    // A failed follow-up request must not turn another save into a second create.
+    showEditor(post, formFromRevision(post), [], false)
+    const request = requestId.current
+    const history = await adminBlogRevisionsAPI(post.databaseId).catch((error) => {
+      if (request === requestId.current) notifyFailure(error)
+      return null
+    })
+    if (request !== requestId.current) return
+    if (history?.code === 0) setRevisions(history.data ?? [])
+    else if (history) notifyFailure(history.message)
+    await loadPosts(nextPage)
   }
 
   const payload = (publishAfterSave: boolean): SaveBlogPostRequest => ({
@@ -206,17 +334,19 @@ export default function AdminBlogPage() {
   })
 
   const save = async (publishAfterSave: boolean) => {
+    const request = ++requestId.current
     setSaving(true)
     try {
       const response = selected
         ? await saveBlogDraftAPI(selected.databaseId, payload(publishAfterSave))
         : await createBlogPostAPI(payload(publishAfterSave))
+      if (request !== requestId.current) return
       if (response.code !== 0) throw new Error(response.message)
       notificationSuccess(
         publishAfterSave ? t("blogAdmin.published") : t("blogAdmin.saved"),
         response.data.title
       )
-      await loadPosts(response.data.databaseId)
+      await showSaved(response.data, selected ? page : 1)
     } catch (error) {
       notifyFailure(error)
     } finally {
@@ -226,14 +356,17 @@ export default function AdminBlogPage() {
 
   const mutateStatus = async (action: "unpublish" | "archive") => {
     if (!selected) return
+    const request = ++requestId.current
     setSaving(true)
     try {
       const response = action === "unpublish"
         ? await unpublishBlogPostAPI(selected.databaseId)
         : await archiveBlogPostAPI(selected.databaseId)
+      if (request !== requestId.current) return
       if (response.code !== 0) throw new Error(response.message)
       notificationSuccess(t(action === "unpublish" ? "blogAdmin.unpublished" : "blogAdmin.archived"), form.title)
-      await loadPosts(selected.databaseId)
+      setSelected({ ...selected, status: action === "unpublish" ? "draft" : "archived" })
+      await loadPosts()
     } catch (error) {
       notifyFailure(error)
     } finally {
@@ -243,13 +376,16 @@ export default function AdminBlogPage() {
 
   const togglePinned = async () => {
     if (!selected) return
+    const request = ++requestId.current
     const nextPinned = !selected.pinned
     setSaving(true)
     try {
       const response = await setBlogPostPinnedAPI(selected.databaseId, nextPinned)
+      if (request !== requestId.current) return
       if (response.code !== 0) throw new Error(response.message)
       notificationSuccess(t(nextPinned ? "blogAdmin.pinned" : "blogAdmin.unpinned"), form.title)
-      await loadPosts(selected.databaseId)
+      setSelected({ ...selected, pinned: nextPinned })
+      await loadPosts()
     } catch (error) {
       notifyFailure(error)
     } finally {
@@ -259,12 +395,14 @@ export default function AdminBlogPage() {
 
   const remove = async () => {
     if (!selected || !window.confirm(t("blogAdmin.deleteConfirm", { title: form.title }))) return
+    const request = ++requestId.current
     setSaving(true)
     try {
       const response = await deleteBlogPostAPI(selected.databaseId)
+      if (request !== requestId.current) return
       if (response.code !== 0) throw new Error(response.message)
       notificationSuccess(t("blogAdmin.deleted"), form.title)
-      newPost()
+      showEditor(null, emptyForm, [])
       await loadPosts()
     } catch (error) {
       notifyFailure(error)
@@ -274,13 +412,15 @@ export default function AdminBlogPage() {
   }
 
   const restore = async (revision: BlogRevisionData) => {
-    if (!selected) return
+    if (!selected || !canDiscard()) return
+    const request = ++requestId.current
     setSaving(true)
     try {
       const response = await restoreBlogRevisionAPI(selected.databaseId, revision.revisionId)
+      if (request !== requestId.current) return
       if (response.code !== 0) throw new Error(response.message)
       notificationSuccess(t("blogAdmin.restored"), t("blogAdmin.version", { version: revision.version }))
-      await loadPosts(selected.databaseId)
+      await showSaved(response.data, page)
     } catch (error) {
       notifyFailure(error)
     } finally {
@@ -370,16 +510,6 @@ export default function AdminBlogPage() {
     year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
   }).format(new Date(value * 1000))
 
-  if (!ready) return <div className="flex min-h-[50vh] items-center justify-center"><Loader2 className="size-8 animate-spin text-primary" /></div>
-
-  if (user?.role !== "super_admin") {
-    return (
-      <div className="mx-auto flex min-h-[50vh] max-w-xl items-center justify-center">
-        <Card><CardHeader><CardTitle className="flex items-center gap-2"><ShieldAlert className="size-5 text-destructive" />{t("blogAdmin.forbidden")}</CardTitle><CardDescription>{t("blogAdmin.forbiddenDescription")}</CardDescription></CardHeader></Card>
-      </div>
-    )
-  }
-
   return (
     <div className="mx-auto w-full max-w-7xl py-8">
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
@@ -387,21 +517,23 @@ export default function AdminBlogPage() {
           <h1 className="text-2xl font-bold">{t("blogAdmin.title")}</h1>
           <p className="mt-1 text-sm text-muted-foreground">{t("blogAdmin.description")}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button asChild variant="outline"><Link href="/admin/blog/comments"><MessageSquare className="size-4" />{t("blogAdmin.commentModeration")}</Link></Button>
-          <Button variant="outline" onClick={() => void loadPosts()} disabled={loading}><RefreshCw className={cn("size-4", loading && "animate-spin")} />{t("blogAdmin.refresh")}</Button>
-          <Button onClick={newPost}><Plus className="size-4" />{t("blogAdmin.newPost")}</Button>
+          <Button variant="outline" onClick={() => void loadPosts(page, dirty ? undefined : selected?.databaseId)} disabled={busy}><RefreshCw className={cn("size-4", loading && "animate-spin")} />{t("blogAdmin.refresh")}</Button>
+          <Button onClick={newPost} disabled={busy}><Plus className="size-4" />{t("blogAdmin.newPost")}</Button>
         </div>
       </div>
 
       <div className="grid gap-5 xl:grid-cols-[280px_minmax(0,1fr)]">
         <Card className="h-fit xl:sticky xl:top-20">
-          <CardHeader><CardTitle className="text-base">{t("blogAdmin.posts", { count: posts.length })}</CardTitle></CardHeader>
-          <CardContent className="max-h-[70vh] space-y-2 overflow-y-auto">
+          <CardHeader><CardTitle className="text-base">{t("blogAdmin.posts", { count: total })}</CardTitle></CardHeader>
+          <CardContent ref={listRef} className="max-h-[55vh] space-y-2 overflow-y-auto">
             {posts.map((post) => (
               <button
                 key={post.databaseId}
                 type="button"
+                disabled={busy}
+                aria-current={selected?.databaseId === post.databaseId ? "true" : undefined}
                 onClick={() => void openPost(post)}
                 className={cn("w-full rounded-lg border p-3 text-left transition-colors hover:bg-accent", selected?.databaseId === post.databaseId && "border-primary bg-primary/5")}
               >
@@ -413,13 +545,15 @@ export default function AdminBlogPage() {
               </button>
             ))}
           </CardContent>
+          <BlogPagination page={page} total={total} disabled={busy} onChange={(next) => void loadPosts(next)} />
         </Card>
 
-        <div className="min-w-0 space-y-5">
+        <fieldset disabled={busy} aria-busy={busy} className="min-w-0 space-y-5">
           <Card>
             <CardHeader>
               <CardTitle>{selected ? t("blogAdmin.editPost") : t("blogAdmin.createPost")}</CardTitle>
               <CardDescription>{selected ? t("blogAdmin.editDescription", { version: selected.version }) : t("blogAdmin.createDescription")}</CardDescription>
+              {dirty && <p className="text-sm text-amber-700 dark:text-amber-300" role="status">{t("blogAdmin.unsaved")}</p>}
             </CardHeader>
             <CardContent className="space-y-5">
               <div className="grid gap-4 md:grid-cols-2">
@@ -460,7 +594,7 @@ export default function AdminBlogPage() {
                 {selected?.status === "published" && <Button variant="outline" disabled={saving} onClick={() => void mutateStatus("unpublish")}><Eye className="size-4" />{t("blogAdmin.unpublish")}</Button>}
                 {selected && <Button variant={selected.pinned ? "secondary" : "outline"} disabled={saving} onClick={() => void togglePinned()}><Pin className="size-4" />{t(selected.pinned ? "blogAdmin.unpin" : "blogAdmin.pin")}</Button>}
                 {selected && <Button variant="outline" disabled={saving} onClick={() => void mutateStatus("archive")}><Archive className="size-4" />{t("blogAdmin.archive")}</Button>}
-                {selected?.status === "published" && <Button asChild variant="outline"><Link href={`/blog/${selected.slug}`} target="_blank"><Eye className="size-4" />{t("blogAdmin.view")}</Link></Button>}
+                {selected?.status === "published" && <Button asChild variant="outline"><Link href={`/blog/${selected.publishedSlug || selected.slug}`} target="_blank"><Eye className="size-4" />{t("blogAdmin.view")}</Link></Button>}
                 {selected && <Button variant="destructive" disabled={saving} onClick={() => void remove()}><Trash2 className="size-4" />{t("blogAdmin.delete")}</Button>}
               </div>
             </CardContent>
@@ -479,7 +613,7 @@ export default function AdminBlogPage() {
               </CardContent>
             </Card>
           )}
-        </div>
+        </fieldset>
       </div>
     </div>
   )

@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react"
 import { AlertCircle, LoaderCircle } from "lucide-react"
 
-import { blogPostAPI, blogPostsAPI } from "@/api"
+import { useTranslation } from "react-i18next"
+import { blogPostAPI } from "@/api"
 import { BlogArticleHeader } from "@/components/blog/blog-article-header"
 import { BlogEngagement } from "@/components/blog/blog-engagement"
 import { BlogIndexView } from "@/components/blog/blog-index-view"
@@ -14,7 +15,7 @@ import type { BlogPostData } from "@/types/api"
 type BlogRouteState =
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "index"; posts: BlogPostData[] }
+  | { status: "index" }
   | { status: "post"; post: BlogPostData }
 
 const currentSlug = () => {
@@ -51,6 +52,7 @@ function updateDocumentMetadata(post?: BlogPostData) {
 }
 
 export function BlogRouteView() {
+  const { t } = useTranslation()
   const [state, setState] = useState<BlogRouteState>({ status: "loading" })
 
   useEffect(() => {
@@ -61,29 +63,26 @@ export function BlogRouteView() {
         if (slug) {
           const response = await blogPostAPI(slug)
           if (!active) return
-          if (response.code !== 0 || !response.data) throw new Error(response.message || "文章不存在")
+          if (response.code !== 0 || !response.data) throw new Error(response.message || t("blog.notFound"))
           updateDocumentMetadata(response.data)
           setState({ status: "post", post: response.data })
           return
         }
-        const response = await blogPostsAPI("pageSize=100")
-        if (!active) return
-        if (response.code !== 0 || !response.data) throw new Error(response.message || "文章列表加载失败")
         updateDocumentMetadata()
-        setState({ status: "index", posts: response.data.items ?? [] })
+        setState({ status: "index" })
       } catch (error) {
         if (!active) return
-        setState({ status: "error", message: error instanceof Error ? error.message : "博客加载失败" })
+        setState({ status: "error", message: error instanceof Error ? error.message : t("blog.loadFailed") })
       }
     }
     void load()
     return () => { active = false }
-  }, [])
+  }, [t])
 
   if (state.status === "loading") {
     return (
       <div className="mx-auto flex min-h-[50vh] w-full max-w-5xl items-center justify-center gap-3 text-muted-foreground">
-        <LoaderCircle className="size-5 animate-spin" />正在加载博客…
+        <LoaderCircle className="size-5 animate-spin" />{t("blog.loading")}
       </div>
     )
   }
@@ -93,14 +92,14 @@ export function BlogRouteView() {
       <div className="mx-auto w-full max-w-4xl py-12">
         <Alert variant="destructive">
           <AlertCircle className="size-4" />
-          <AlertTitle>博客加载失败</AlertTitle>
+          <AlertTitle>{t("blog.loadFailed")}</AlertTitle>
           <AlertDescription>{state.message}</AlertDescription>
         </Alert>
       </div>
     )
   }
 
-  if (state.status === "index") return <BlogIndexView posts={state.posts} />
+  if (state.status === "index") return <BlogIndexView />
 
   return (
     <div className="mx-auto w-full max-w-5xl py-10 md:py-14">

@@ -1,8 +1,9 @@
 "use client"
 
-import { FormEvent, useCallback, useEffect, useState } from "react"
+import { FormEvent, useEffect, useState } from "react"
 import { Heart, Loader2, MessageCircle, Send } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import useSWR from "swr"
 
 import {
   blogCommentsAPI,
@@ -11,13 +12,15 @@ import {
   toggleBlogLikeAPI,
   trackBlogViewAPI,
 } from "@/api"
+import { BlogPagination } from "@/components/blog/blog-pagination"
+import { pageCount } from "@/components/blog/paging"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 import { useNotification } from "@/store/notification"
 import { useUser } from "@/store/user"
-import type { BlogCommentData, BlogPostData } from "@/types/api"
+import type { BlogPostData } from "@/types/api"
 
 const VIEW_WINDOW_MS = 30 * 60 * 1000
 
@@ -25,32 +28,29 @@ export function BlogEngagement({ post }: { post: BlogPostData }) {
   const { t, i18n } = useTranslation()
   const { user } = useUser()
   const { notificationError, notificationInfo, notificationSuccess } = useNotification()
-  const [comments, setComments] = useState<BlogCommentData[]>([])
-  const [commentCount, setCommentCount] = useState(post.commentCount ?? 0)
+  const [page, setPage] = useState(1)
   const [likeCount, setLikeCount] = useState(post.likeCount ?? 0)
   const [liked, setLiked] = useState(false)
   const [content, setContent] = useState("")
-  const [loadingComments, setLoadingComments] = useState(true)
   const [liking, setLiking] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
-  const loadComments = useCallback(async () => {
-    setLoadingComments(true)
-    try {
-      const response = await blogCommentsAPI(post.slug)
+  const { data, error, isLoading, mutate } = useSWR(
+    ["blog-comments", post.slug, page] as const,
+    async ([, slug, page]) => {
+      const response = await blogCommentsAPI(slug, page)
       if (response.code !== 0 || !response.data) throw new Error(response.message)
-      setComments(response.data.items ?? [])
-      setCommentCount(response.data.total ?? 0)
-    } catch (error) {
-      notificationError(t("blog.commentsLoadFailed"), error instanceof Error ? error.message : String(error))
-    } finally {
-      setLoadingComments(false)
-    }
-  }, [notificationError, post.slug, t])
+      return response.data
+    },
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  )
+  const comments = data?.items ?? []
+  const commentCount = data?.total ?? post.commentCount ?? 0
+  const pages = pageCount(commentCount, data?.pageSize)
 
   useEffect(() => {
-    void loadComments()
-  }, [loadComments])
+    if (data && page > pages) setPage(pages)
+  }, [page, pages, data])
 
   useEffect(() => {
     const storageKey = `blog-view:${post.slug}`
@@ -172,7 +172,12 @@ export function BlogEngagement({ post }: { post: BlogPostData }) {
         <MessageCircle className="size-5 text-primary" aria-hidden="true" />
         <h3 className="font-semibold">{t("blog.comments", { count: commentCount })}</h3>
       </div>
-      {loadingComments ? (
+      {error ? (
+        <div role="alert" className="space-y-3 py-8 text-center text-sm">
+          <p>{t("blog.commentsLoadFailed")}</p>
+          <Button variant="outline" onClick={() => void mutate()}>{t("blog.retry")}</Button>
+        </div>
+      ) : isLoading || page > pages ? (
         <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />{t("blog.loadingComments")}</div>
       ) : comments.length === 0 ? (
         <div className="rounded-2xl border border-dashed py-10 text-center text-sm text-muted-foreground">{t("blog.noComments")}</div>
@@ -197,6 +202,10 @@ export function BlogEngagement({ post }: { post: BlogPostData }) {
           ))}
         </div>
       )}
+      {!error && <BlogPagination page={page} total={commentCount} pageSize={data?.pageSize} disabled={isLoading} onChange={(next) => {
+        setPage(next)
+        document.getElementById("blog-comments")?.scrollIntoView({ block: "start" })
+      }} />}
     </section>
   )
 }

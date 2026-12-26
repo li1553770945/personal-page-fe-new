@@ -6,7 +6,8 @@
     "dev": "cross-env PROXY_MODE=prod next dev --webpack",
     "dev-local": "cross-env PROXY_MODE=local next dev --webpack",
     "build": "next build --webpack",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",

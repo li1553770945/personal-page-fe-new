@@ -8,8 +8,7 @@ import { Card } from '@/components/ui/card';
 import { useTranslation } from 'react-i18next';
 import { FileUp, X, Send } from 'lucide-react';
 import { useToast } from '@/components/ui/use-toast';
-import { uploadFileAPI } from '@/api';
-import axios from 'axios';
+import { uploadSharedFile } from '@/components/files/upload-shared-file';
 
 export default function MessageInput() {
   const { t } = useTranslation();
@@ -49,28 +48,7 @@ export default function MessageInput() {
     const fileName = selectedFile.name;
     
     try {
-      // 1. 获取上传URL
-      const uploadResponse = await uploadFileAPI({
-        name: fileName,
-        key: '',
-        maxDownload: 0,
-      });
-      
-      if (uploadResponse.code !== 0) {
-        throw new Error(uploadResponse.message || t('chat.getUploadUrlFailed'));
-      }
-      const { signedUrl, key } = uploadResponse.data;
-      
-      // 2. 上传文件
-      await axios.put(signedUrl, selectedFile, {
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'Accept': '*/*',
-          'Connection': 'keep-alive',
-        },
-      });
-      
-      // 3. 发送文件消息
+      const key = await uploadSharedFile(selectedFile);
       const result = sendFileMessage({
         key,
         name: fileName,
@@ -84,10 +62,10 @@ export default function MessageInput() {
         });
         clearFile();
       }
-    } catch (error: any) {
+    } catch (error) {
       toast({
         title: t('chat.sendFailed'),
-        description: error.message || t('chat.uploadFailed'),
+        description: error instanceof Error && error.message ? error.message : t('chat.uploadFailed'),
         variant: 'destructive',
       });
     } finally {

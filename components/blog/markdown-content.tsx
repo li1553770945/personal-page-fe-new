@@ -9,6 +9,7 @@ import remarkMath from "remark-math"
 
 import { resolveApiRouteUrl } from "@/lib/api-url"
 import { cn } from "@/lib/utils"
+import { normalizeVuePressContainers } from "./vuepress-containers"
 
 const sanitizeSchema = {
   ...defaultSchema,
@@ -16,35 +17,6 @@ const sanitizeSchema = {
     ...defaultSchema.attributes,
     code: [...(defaultSchema.attributes?.code ?? []), ["className", /^language-/, "math-inline", "math-display"]],
   },
-}
-
-function normalizeVuePressContainers(markdown: string) {
-  const lines = markdown.split("\n")
-  const result: string[] = []
-  const stack: Array<"details" | "quote"> = []
-
-  for (const line of lines) {
-    const opening = line.match(/^:::\s*(details|tip|warning|danger|note)?\s*(.*)$/)
-    if (opening) {
-      const type = opening[1] || "note"
-      const title = opening[2].trim() || type.toUpperCase()
-      if (type === "details") {
-        result.push(`<details><summary>${title}</summary>`, "")
-        stack.push("details")
-      } else {
-        result.push(`> **${title}**`, ">")
-        stack.push("quote")
-      }
-      continue
-    }
-    if (/^:::\s*$/.test(line) && stack.length > 0) {
-      const type = stack.pop()
-      result.push(type === "details" ? "</details>" : "", "")
-      continue
-    }
-    result.push(stack.at(-1) === "quote" ? `> ${line}` : line)
-  }
-  return result.join("\n")
 }
 
 export function MarkdownContent({ content, className }: { content: string; className?: string }) {

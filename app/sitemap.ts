@@ -21,7 +21,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const routes: MetadataRoute.Sitemap = publicRoutes.map((path) => ({
     url: new URL(path, siteUrl).toString(),
   }))
-  for (const post of blog?.items ?? []) {
+  for (const post of blog) {
     routes.push({
       url: new URL(`/blog/${post.slug}`, siteUrl).toString(),
       lastModified: new Date((post.updatedAt || post.publishedAt || post.createdAt) * 1000),

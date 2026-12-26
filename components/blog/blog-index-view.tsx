@@ -1,8 +1,9 @@
 "use client"
 
 import Image from "next/image"
-import Link from "next/link"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useSearchParams } from "next/navigation"
+import { useEffect, useRef, useState } from "react"
+import useSWR from "swr"
 import {
   Bookmark,
   CalendarDays,
@@ -10,6 +11,7 @@ import {
   ChevronUp,
   Clock3,
   Heart,
+  LoaderCircle,
   MessageCircle,
   Pin,
   Search,
@@ -17,6 +19,9 @@ import {
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
+import { blogPostsAPI } from "@/api"
+import { BlogPagination } from "@/components/blog/blog-pagination"
+import { blogPageQuery, pageCount, readBlogFilters, updateBlogParams, type BlogFilters } from "@/components/blog/paging"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { resolveApiRouteUrl } from "@/lib/api-url"
@@ -24,11 +29,16 @@ import { cn } from "@/lib/utils"
 import type { BlogPostData } from "@/types/api"
 
 type Facet = { key: string; label: string; count: number }
-type SortMode = "pinned" | "time"
 
-const facetOptions = (values: string[]): Facet[] => {
+function facetOptions(
+  totals: { label: string; count: number }[] | undefined,
+  posts: BlogPostData[],
+  field: "categories" | "tags"
+): Facet[] {
+  if (totals) return totals.map((item) => ({ ...item, key: item.label.toLocaleLowerCase() }))
+  // The previous API omits global counts. Keep filters usable during rollout.
   const items = new Map<string, Facet>()
-  values.forEach((value) => {
+  posts.flatMap((post) => post[field]).forEach((value) => {
     const label = value.trim()
     const key = label.toLocaleLowerCase()
     if (!key) return
@@ -38,27 +48,79 @@ const facetOptions = (values: string[]): Facet[] => {
   return [...items.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
 }
 
-const facetMatches = (values: string[], selected: string) => !selected
-  || values.some((value) => value.trim().toLocaleLowerCase() === selected)
+function navigate(change: Partial<BlogFilters>, replace = false) {
+  const url = new URL(window.location.href)
+  updateBlogParams(url.searchParams, change)
+  if (url.href === window.location.href) return
+  if (replace) window.history.replaceState(null, "", url)
+  else window.history.pushState(null, "", url)
+}
 
 const postTimestamp = (post: BlogPostData) => post.publishedAt ?? post.createdAt
 
-export function BlogIndexView({ posts }: { posts: BlogPostData[] }) {
+export function BlogIndexView() {
   const { t, i18n } = useTranslation()
-  const [query, setQuery] = useState("")
-  const [category, setCategory] = useState("")
-  const [tag, setTag] = useState("")
-  const [sortMode, setSortMode] = useState<SortMode>("pinned")
+  const filters = readBlogFilters(useSearchParams())
+  const { q: query, sort: sortMode, page } = filters
+  const category = filters.category.toLocaleLowerCase()
+  const tag = filters.tag.toLocaleLowerCase()
   const [showAllCategories, setShowAllCategories] = useState(false)
   const [showAllTags, setShowAllTags] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
+  const searchTimer = useRef<number | undefined>(undefined)
+  const resultsRef = useRef<HTMLDivElement>(null)
 
-  const categories = useMemo(() => facetOptions(posts.flatMap((post) => post.categories)), [posts])
-  const tags = useMemo(() => facetOptions(posts.flatMap((post) => post.tags)), [posts])
+  const { data, error, isLoading, mutate } = useSWR(
+    ["public-blog-posts", blogPageQuery(filters)],
+    async ([, params]) => {
+      const response = await blogPostsAPI(params)
+      if (response.code !== 0 || !response.data) throw new Error(response.message || t("blog.loadFailed"))
+      return response.data
+    },
+    { keepPreviousData: true, revalidateOnFocus: false, shouldRetryOnError: false }
+  )
+
+  const posts = data?.items ?? []
+  const total = data?.total ?? 0
+  const pages = pageCount(total, data?.pageSize)
+  useEffect(() => {
+    if (!isLoading && !error && data && page > pages) navigate({ page: pages }, true)
+  }, [page, pages, data, error, isLoading])
+
+  useEffect(() => {
+    const input = searchRef.current
+    if (input && input.value.trim() !== query) input.value = query
+    return () => window.clearTimeout(searchTimer.current)
+  }, [query])
+
+  const scheduleSearch = (value: string) => {
+    window.clearTimeout(searchTimer.current)
+    if (value.trim() !== query) {
+      searchTimer.current = window.setTimeout(() => navigate({ q: value.trim() }, true), 300)
+    }
+  }
+  const changeFilters = (change: Partial<BlogFilters>) => {
+    window.clearTimeout(searchTimer.current)
+    navigate({ q: searchRef.current?.value.trim() ?? query, ...change })
+  }
+  const setCategory = (category: string) => changeFilters({ category })
+  const setTag = (tag: string) => changeFilters({ tag })
+  const setSortMode = (sort: BlogFilters["sort"]) => changeFilters({ sort })
+  const resetFilters = () => {
+    if (searchRef.current) searchRef.current.value = ""
+    changeFilters({ q: "", category: "", tag: "" })
+  }
+  const changePage = (next: number) => {
+    changeFilters({ page: searchRef.current?.value.trim() === query ? next : 1 })
+    resultsRef.current?.scrollIntoView({ block: "start" })
+  }
+
+  const categories = facetOptions(data?.categories, posts, "categories")
+  const tags = facetOptions(data?.tags, posts, "tags")
   const shownCategories = showAllCategories ? categories : categories.slice(0, 10)
   const shownTags = showAllTags ? tags : tags.slice(0, 10)
-  const selectedCategory = categories.find((item) => item.key === category)?.label
-  const selectedTag = tags.find((item) => item.key === tag)?.label
+  const selectedCategory = categories.find((item) => item.key === category)?.label ?? filters.category
+  const selectedTag = tags.find((item) => item.key === tag)?.label ?? filters.tag
   const hasFilters = Boolean(query.trim() || category || tag)
 
   useEffect(() => {
@@ -71,30 +133,6 @@ export function BlogIndexView({ posts }: { posts: BlogPostData[] }) {
     window.addEventListener("keydown", focusSearch)
     return () => window.removeEventListener("keydown", focusSearch)
   }, [])
-
-  const filtered = useMemo(() => {
-    const normalizedQuery = query.trim().toLocaleLowerCase()
-    const matches = posts.filter((post) => {
-      const searchMatches = !normalizedQuery || [post.title, post.description, ...post.categories, ...post.tags]
-        .join(" ")
-        .toLocaleLowerCase()
-        .includes(normalizedQuery)
-      return searchMatches && facetMatches(post.categories, category) && facetMatches(post.tags, tag)
-    })
-
-    return [...matches].sort((a, b) => {
-      if (sortMode === "pinned" && Boolean(a.pinned) !== Boolean(b.pinned)) {
-        return Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
-      }
-      return postTimestamp(b) - postTimestamp(a)
-    })
-  }, [posts, query, category, tag, sortMode])
-
-  const resetFilters = () => {
-    setQuery("")
-    setCategory("")
-    setTag("")
-  }
 
   const formatDate = (value?: number) => value
     ? new Intl.DateTimeFormat(i18n.language === "en" ? "en-US" : "zh-CN", {
@@ -121,7 +159,7 @@ export function BlogIndexView({ posts }: { posts: BlogPostData[] }) {
                 onClick={() => setCategory("")}
               >
                 <span>{t("blog.all")}</span>
-                <span className="font-mono text-xs opacity-70">{posts.length}</span>
+                <span className="font-mono text-xs opacity-70">{data?.totalAll ?? (!hasFilters ? data?.total : null)}</span>
               </button>
               {shownCategories.map((item) => (
                 <button
@@ -164,8 +202,12 @@ export function BlogIndexView({ posts }: { posts: BlogPostData[] }) {
               <Search className="absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 ref={searchRef}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                defaultValue={query}
+                onChange={(event) => {
+                  if (!(event.nativeEvent as InputEvent).isComposing) scheduleSearch(event.target.value)
+                }}
+                onCompositionStart={() => window.clearTimeout(searchTimer.current)}
+                onCompositionEnd={(event) => scheduleSearch(event.currentTarget.value)}
                 placeholder={t("blog.search")}
                 className="h-10 rounded-lg bg-card pl-10 pr-11 shadow-none"
               />
@@ -175,7 +217,7 @@ export function BlogIndexView({ posts }: { posts: BlogPostData[] }) {
 
           <div className="mb-4 flex min-h-10 flex-wrap items-center gap-2 rounded-lg border border-border/80 bg-card/70 px-3 py-2 text-sm text-muted-foreground" aria-live="polite">
             <span className="font-medium text-foreground">{t("blog.currentFilter")}</span>
-            <span>{selectedCategory ?? t("blog.allCategories")}</span>
+            <span>{selectedCategory || t("blog.allCategories")}</span>
             <span aria-hidden="true">·</span>
             <span>{selectedTag ? `#${selectedTag}` : t("blog.allTags")}</span>
             {query.trim() ? <span className="rounded-md bg-secondary px-2 py-1">“{query.trim()}”</span> : null}
@@ -218,7 +260,7 @@ export function BlogIndexView({ posts }: { posts: BlogPostData[] }) {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div ref={resultsRef} className="flex scroll-mt-24 flex-wrap items-center justify-between gap-2">
                 <div className="flex shrink-0 items-center gap-2">
                   <span className="text-sm font-medium">{t("blog.sortBy")}</span>
                   <div className="inline-flex rounded-lg border border-border/80 bg-card p-1">
@@ -230,16 +272,25 @@ export function BlogIndexView({ posts }: { posts: BlogPostData[] }) {
                     </Button>
                   </div>
                 </div>
-                <p className="text-xs text-muted-foreground">{t("blog.resultCount", { count: filtered.length })}</p>
+                <p className="text-xs text-muted-foreground" aria-live="polite">
+                  {isLoading ? t("blog.loading") : !error && t("blog.resultCount", { count: total })}
+                </p>
               </div>
             </div>
           </div>
 
-          {filtered.length === 0 ? (
+          {error ? (
+            <div role="alert" className="space-y-3 rounded-xl border py-10 text-center">
+              <p>{t("blog.loadFailed")}</p>
+              <Button variant="outline" onClick={() => void mutate()}>{t("blog.retry")}</Button>
+            </div>
+          ) : isLoading || page > pages ? (
+            <div className="flex justify-center py-20"><LoaderCircle className="size-5 animate-spin" /></div>
+          ) : posts.length === 0 ? (
             <div className="rounded-xl border border-dashed bg-card/50 py-20 text-center text-muted-foreground">{t("blog.empty")}</div>
           ) : (
             <div className="grid gap-3">
-              {filtered.map((post) => {
+              {posts.map((post) => {
                 const encodedSlug = encodeURIComponent(post.slug)
                 const href = process.env.NODE_ENV === "development"
                   ? `/blog-shell?slug=${encodedSlug}`
@@ -287,14 +338,15 @@ export function BlogIndexView({ posts }: { posts: BlogPostData[] }) {
                       </div>
                     ) : null}
 
-                    <Link href={href} className="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" aria-label={t("blog.openPost", { title: post.title })}>
+                    <a href={href} className="absolute inset-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" aria-label={t("blog.openPost", { title: post.title })}>
                       <span className="sr-only">{t("blog.openPost", { title: post.title })}</span>
-                    </Link>
+                    </a>
                   </article>
                 )
               })}
             </div>
           )}
+          {!error && <BlogPagination page={page} total={total} pageSize={data?.pageSize} disabled={isLoading} onChange={changePage} />}
         </section>
       </div>
     </div>

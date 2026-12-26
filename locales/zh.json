@@ -205,6 +205,14 @@
     ]
   },
   "blog": {
+    "pagination": "分页",
+    "previousPage": "上一页",
+    "nextPage": "下一页",
+    "pageNumber": "第 {{page}} / {{pages}} 页",
+    "loading": "正在加载博客…",
+    "loadFailed": "博客加载失败",
+    "notFound": "文章不存在",
+    "retry": "重试",
     "title": "博客",
     "content": "这里以后放最近文章列表。",
     "description": "记录后端、云原生、分布式系统、AI 基础设施，以及一路上解决过的问题。",
@@ -256,6 +264,9 @@
     "noComments": "还没有已通过审核的评论。"
   },
   "blogAdmin": {
+    "unsavedConfirm": "当前修改尚未保存。确定放弃修改吗？",
+    "unsaved": "有未保存的修改",
+    "restoreLocal": "检测到本标签页中未保存的草稿，是否恢复？",
     "title": "博客管理",
     "description": "在网页中编写、预览、发布文章；每次保存都会生成一个可恢复的版本。",
     "forbidden": "无权访问",
@@ -496,14 +507,15 @@
       },
       "customKey": "自定义文件 Key (可选)",
       "customKeyPlaceholder": "留空则自动生成",
-      "maxDownloads": "最大下载次数",
-      "unlimited": "0 = 无限制",
+      "maxDownloads": "最大领取次数",
+      "unlimited": "0 表示不限次数。每次领取链接计一次，同一链接在 1 小时内可重复使用。",
       "shareLink": "分享链接",
       "shareLinkDesc": "分享此链接以允许他人直接下载文件。",
       "button": "上传文件",
       "uploading": "上传中..."
     },
     "download": {
+      "retry": "下载没有开始？1 小时内可用原链接重试，无需再次领取。",
       "title": "下载文件",
       "fromShare": "来自文件分享",
       "description": "输入文件 Key 以下载分享内容。",
@@ -526,6 +538,7 @@
       "deleting": "删除中..."
     },
     "notifications": {
+      "loadFailed": "加载文件失败",
       "shareDetected": "检测到分享链接",
       "shareDetectedDesc": "文件 Key 已自动填充。点击下载即可开始。",
       "noFile": "未选择文件",

@@ -205,6 +205,14 @@
     ]
   },
   "blog": {
+    "pagination": "Pagination",
+    "previousPage": "Previous page",
+    "nextPage": "Next page",
+    "pageNumber": "Page {{page}} of {{pages}}",
+    "loading": "Loading blog…",
+    "loadFailed": "Could not load the blog",
+    "notFound": "Post not found",
+    "retry": "Retry",
     "title": "Blog",
     "content": "Recent posts will appear here.",
     "description": "Notes on backend engineering, cloud native systems, distributed systems, AI infrastructure, and problems solved along the way.",
@@ -256,6 +264,9 @@
     "noComments": "No approved comments yet."
   },
   "blogAdmin": {
+    "unsavedConfirm": "Discard your unsaved changes?",
+    "unsaved": "Unsaved changes",
+    "restoreLocal": "Restore the unsaved draft in this tab?",
     "title": "Blog Management",
     "description": "Write, preview, and publish in the browser. Every save creates a restorable revision.",
     "forbidden": "Access denied",
@@ -496,14 +507,15 @@
       },
       "customKey": "Custom File Key (Optional)",
       "customKeyPlaceholder": "Leave empty for auto-generated",
-      "maxDownloads": "Max Downloads",
-      "unlimited": "0 = Unlimited",
+      "maxDownloads": "Maximum link claims",
+      "unlimited": "0 means unlimited. Each link request counts once. You can reuse the link for one hour.",
       "shareLink": "Share Link",
       "shareLinkDesc": "Share this link to allow others to download the file directly.",
       "button": "Upload File",
       "uploading": "Uploading..."
     },
     "download": {
+      "retry": "Download didn’t start? Retry the same link within an hour without using another claim.",
       "title": "Download File",
       "fromShare": "From Share Link",
       "description": "Enter a file key to download shared content.",
@@ -526,6 +538,7 @@
       "deleting": "Deleting..."
     },
     "notifications": {
+      "loadFailed": "Could not load files",
       "shareDetected": "Detected Share Link",
       "shareDetectedDesc": "File key has been automatically filled. Click download to start.",
       "noFile": "No file selected",

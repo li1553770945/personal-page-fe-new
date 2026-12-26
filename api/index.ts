@@ -4,10 +4,10 @@ import type { ActivateCodeData, AIUsageStatsData, ApiResponse, BlogAssetData, Bl
 export const logoutAPI = () => instance.get("/users/logout");
 
 // post请求，有参数
-export const loginAPI = (data: any) =>
+export const loginAPI = (data: { username: string; password: string }) =>
   instance.post("/auth/login", data);
 
-export const registerAPI = (data: any) =>
+export const registerAPI = (data: { username: string; password: string; nickname: string; activeCode?: string }) =>
   instance.post("/users/register", data);
 
 export const generateCodeAPI = (data: { username: string }): Promise<ApiResponse<ActivateCodeData>> =>
@@ -66,14 +66,14 @@ export const blogLikeStateAPI = (slug: string): Promise<ApiResponse<BlogLikeStat
 export const toggleBlogLikeAPI = (slug: string): Promise<ApiResponse<BlogLikeStateData>> =>
   instance.post(`/blog/posts/${encodeURIComponent(slug)}/like`);
 
-export const blogCommentsAPI = (slug: string): Promise<ApiResponse<BlogCommentListData>> =>
-  instance.get(`/blog/posts/${encodeURIComponent(slug)}/comments?pageSize=100`);
+export const blogCommentsAPI = (slug: string, page = 1, pageSize = 20): Promise<ApiResponse<BlogCommentListData>> =>
+  instance.get(`/blog/posts/${encodeURIComponent(slug)}/comments`, { params: { page, pageSize } });
 
 export const createBlogCommentAPI = (slug: string, content: string): Promise<ApiResponse<BlogCommentData>> =>
   instance.post(`/blog/posts/${encodeURIComponent(slug)}/comments`, { content });
 
-export const adminBlogPostsAPI = (): Promise<ApiResponse<BlogPostListData>> =>
-  instance.get("/admin/blog/posts?pageSize=100");
+export const adminBlogPostsAPI = (query = ""): Promise<ApiResponse<BlogPostListData>> =>
+  instance.get(`/admin/blog/posts${query ? `?${query}` : ""}`);
 
 export const createBlogPostAPI = (data: SaveBlogPostRequest): Promise<ApiResponse<BlogPostData>> =>
   instance.post("/admin/blog/posts", data);
@@ -110,28 +110,35 @@ export const confirmBlogAssetAPI = (
   data: { width: number; height: number; alt: string }
 ): Promise<ApiResponse<BlogAssetData>> => instance.post(`/admin/blog/assets/${assetId}/confirm`, data);
 
-export const adminBlogCommentsAPI = (status: BlogCommentStatus | "all"): Promise<ApiResponse<BlogCommentListData>> =>
-  instance.get(`/admin/blog/comments?status=${encodeURIComponent(status)}&pageSize=100`);
+export const adminBlogCommentsAPI = (status: BlogCommentStatus | "all", page = 1, pageSize = 20): Promise<ApiResponse<BlogCommentListData>> =>
+  instance.get("/admin/blog/comments", { params: { status, page, pageSize } });
 
 export const reviewBlogCommentAPI = (id: number, status: "approved" | "rejected"): Promise<ApiResponse<BlogCommentData>> =>
   instance.post(`/admin/blog/comments/${id}/review`, { status });
 
 
-export const downloadFileAPI = (key: string) =>
-  instance.get<any, ApiResponse<FileDownloadData>>(`/files/download?key=${key}`);
+export const downloadFileAPI = (key: string): Promise<ApiResponse<FileDownloadData>> =>
+  instance.get("/files/download", { params: { key } });
 
-export const fileInfoAPI = (key: string) =>
-  instance.get<any, ApiResponse<FileUploadData>>(`/files?key=${key}`);
+export const fileInfoAPI = (key: string): Promise<ApiResponse<FileUploadData>> =>
+  instance.get("/files", { params: { key } });
 
 
-export const deleteFileAPI = (key: string) =>
+export const deleteFileAPI = (key: string): Promise<ApiResponse<null>> =>
   instance.delete(`/files`, { data: { key: key } });
 
-export const deleteFileByIdAPI = (id: number) =>
+export const deleteFileByIdAPI = (id: number): Promise<ApiResponse<null>> =>
   instance.delete(`/files/${id}`);
 
-export const uploadFileAPI = (data: any) =>
-  instance.post<any, ApiResponse<UploadUrlResponse>>(`/files`, data);
+export const uploadFileAPI = (data: {
+  name: string;
+  key?: string;
+  maxDownload: number;
+  requireConfirmation?: boolean;
+}): Promise<ApiResponse<UploadUrlResponse>> => instance.post("/files", data);
+
+export const confirmFileUploadAPI = (id: number): Promise<ApiResponse<null>> =>
+  instance.post(`/files/${id}/confirm`);
 
 export const myFilesAPI = (): Promise<ApiResponse<ManagedFileData[]>> =>
   instance.get("/files/mine");
@@ -176,13 +183,19 @@ export const signSlideCoverUploadAPI = (data: SignSlideCoverUploadRequest): Prom
 export const allFeedbackCategoriesAPI = (): Promise<ApiResponse<FeedbackCategory[]>> =>
   instance.get('/feedback/categories')
 
-export const saveFeedbackAPI = (data: any): Promise<ApiResponse<FeedbackResponse>> =>
+export const saveFeedbackAPI = (data: {
+  categoryId?: number;
+  title: string;
+  content: string;
+  name: string;
+  contact?: string;
+}): Promise<ApiResponse<FeedbackResponse>> =>
   instance.post("/feedback", data);
 
 export const getReplyAPI = (uuid: string) =>
   instance.get(`/feedback/reply?feedbackUuid=${uuid}`);
 
-export const addReplyAPI = (data: any) =>
+export const addReplyAPI = (data: { feedbackId: number; content: string }) =>
   instance.post("/feedback/reply", data);
 
 
@@ -198,17 +211,17 @@ export const getProjectsNumAPI = () =>
 export const getProjectsAPI = (start: number, end: number, status: number, order: string) =>
   instance.get("/projects?start=" + start + "&end=" + end + "&status=" + status + "&order=" + order);
 
-export const addProjectAPI = (data: any) =>
+export const addProjectAPI = (data: { file_name: string; desc: string; link: string; date: string }) =>
   instance.post("/projects", data);
 
 export const deleteProjectAPI = (id: number) =>
   instance.delete("/projects/" + id);
 
-export const createRoomAPI = () =>
-  instance.post<any, ApiResponse<RoomData>>("/rooms");
+export const createRoomAPI = (): Promise<ApiResponse<RoomData>> =>
+  instance.post("/rooms");
 
-export const joinRoomAPI = (roomId: string) =>
-  instance.post<any, ApiResponse<RoomData>>(`/rooms/join/?roomId=${roomId}`);
+export const joinRoomAPI = (roomId: string): Promise<ApiResponse<RoomData>> =>
+  instance.post(`/rooms/join/?roomId=${roomId}`);
 
 // AI聊天接口，使用SSE
 interface ChatMessage {
